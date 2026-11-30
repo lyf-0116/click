@@ -233,6 +233,20 @@ class ParameterSource(enum.IntEnum):
     """Used the default specified by the parameter."""
 
 
+# Explicitness ranking used when arbitrating between parameters that share a
+# storage name (feature-switch groups). Unlike the :class:`ParameterSource`
+# declaration order, ``PROMPT`` ranks *below* ``COMMANDLINE``: a value typed
+# at an interactive prompt is less explicit than one spelled out on the
+# command line.
+_SOURCE_EXPLICITNESS = {
+    ParameterSource.COMMANDLINE: 0,
+    ParameterSource.PROMPT: 1,
+    ParameterSource.ENVIRONMENT: 2,
+    ParameterSource.DEFAULT_MAP: 3,
+    ParameterSource.DEFAULT: 4,
+}
+
+
 class Context:
     """The context is a special internal object that holds state relevant
     for the script execution at every single level.  It's normally invisible
@@ -1392,9 +1406,27 @@ class Command:
             raise NoArgsIsHelpError(ctx)
 
         parser = self.make_parser(ctx)
-        opts, args, param_order = parser.parse_args(args=args)
+        state = parser._parse(args)
+        args = state.largs
 
-        for param in iter_params_for_processing(param_order, self.get_params(ctx)):
+        # Hand each parameter back only the slots it wrote itself: an option
+        # that never appeared on the command line must not read a sibling's
+        # value out of the shared slot. Parameters that did write the slot see
+        # its final value, preserving last-write-wins between the spellings of
+        # a feature-switch group (``--with-xyz --without-xyz --with-xyz``).
+        # Slots written by arguments stay visible to every parameter, keeping
+        # the historical behavior of argument/option name collisions.
+        param_dests: dict[Parameter, set[str]] = {}
+        for obj, dest, _value in state.occurrences:
+            param_dests.setdefault(obj, set()).add(dest)  # type: ignore
+
+        for param in iter_params_for_processing(state.order, self.get_params(ctx)):
+            written = param_dests.get(param, set())
+            opts = {
+                dest: value
+                for dest, value in state.opts.items()
+                if dest in written or dest not in state.option_dests
+            }
             _, args = param.handle_parse_result(ctx, opts, args)
 
         # We now have all parameters' values into `ctx.params`, but the data may contain
@@ -2970,7 +3002,10 @@ class Parameter(ABC):
         # Arbitrate the slot when several parameters target the same variable name
         # (feature-switch groups).
         slot_empty = existing_value is UNSET
-        more_explicit = existing_source is not None and source < existing_source
+        more_explicit = (
+            existing_source is not None
+            and _SOURCE_EXPLICITNESS[source] < _SOURCE_EXPLICITNESS[existing_source]
+        )
         same_source = existing_source is not None and source == existing_source
         auto_would_downgrade_explicit = (
             same_source
@@ -2989,8 +3024,10 @@ class Parameter(ABC):
                 ctx.params[self.name] = value
                 ctx._param_default_explicit[self.name] = self._default_explicit
         elif existing_source is not None:
-            # Lost arbitration; restore the winning option's source.
+            # Lost arbitration; restore the winning option's source and roll
+            # back the default explicitness to the winner's.
             ctx.set_parameter_source(self.name, existing_source)
+            ctx._param_default_explicit[self.name] = existing_default_explicit
         # else: ctx.params[self.name] was populated by code that bypassed
         # handle_parse_result (from another option's callback for example). Keep
         # the provisional source recorded before process_value so downstream
@@ -3850,6 +3887,10 @@ class Option(Parameter):
             and self.prompt is not None
             and (self.required or self.prompt_required)
             and not ctx.resilient_parsing
+            # Only prompt when no sibling parameter has already filled the
+            # shared storage slot (feature-switch group). A slot holding
+            # ``UNSET`` still counts as empty.
+            and ctx.params.get(self.name, UNSET) is UNSET
         ):
             value = self.prompt_for_value(ctx)
             source = ParameterSource.PROMPT

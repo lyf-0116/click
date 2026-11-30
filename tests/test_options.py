@@ -3760,6 +3760,47 @@ def test_flag_group_competition_repeated_cmdline(runner, args, expected):
     assert result.output == repr(expected)
 
 
+def test_prompt_option_sharing_name_with_flag(runner):
+    """A prompt option and a flag sharing a storage name (feature-switch
+    group) must not read each other's command-line values out of the shared
+    slot.
+
+    The prompt option's ``Choice`` type would reject the flag's value if it
+    leaked through the shared slot, and the prompt must stay silent when the
+    sibling already filled the slot (e.g. in CI).
+    """
+
+    @click.command()
+    @click.option(
+        "--region",
+        prompt=True,
+        default="us-east",
+        type=click.Choice(["us-east", "eu-1"]),
+    )
+    @click.option("--region-inherit", "region", flag_value="inherit")
+    @click.pass_context
+    def cli(ctx, region):
+        source = ctx.get_parameter_source("region")
+        click.echo(f"value={region!r} source={source.name}")
+
+    # The sibling's command-line value fills the slot: no prompt happens and
+    # the prompt option does not type-cast the sibling's value.
+    result = runner.invoke(cli, ["--region-inherit"])
+    assert result.exit_code == 0, result.output
+    assert "value='inherit' source=COMMANDLINE" in result.output
+
+    # Nothing on the command line: the prompt fires and wins the slot.
+    result = runner.invoke(cli, [], input="eu-1\n")
+    assert result.exit_code == 0, result.output
+    assert "value='eu-1' source=PROMPT" in result.output
+
+    # The prompt option's own command-line value is not re-dispatched to the
+    # sibling as a second COMMANDLINE source.
+    result = runner.invoke(cli, ["--region", "eu-1"])
+    assert result.exit_code == 0, result.output
+    assert "value='eu-1' source=COMMANDLINE" in result.output
+
+
 @pytest.mark.parametrize(
     ("opts", "args", "expected"),
     [

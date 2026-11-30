@@ -180,6 +180,13 @@ class _Option:
         else:
             raise ValueError(f"unknown action '{self.action}'")
         state.order.append(self.obj)
+        # Record the write per (option, value) so the caller can hand each
+        # parameter back only the slots it wrote itself. Sibling parameters
+        # sharing a ``dest`` must not see each other's values, while the
+        # spellings of a single parameter (``--with``/``--without``) share
+        # the same ``obj`` and keep last-write-wins.
+        state.occurrences.append((self.obj, self.dest, state.opts[self.dest]))  # type: ignore
+        state.option_dests.add(self.dest)
 
 
 class _Argument:
@@ -211,6 +218,7 @@ class _Argument:
 
         state.opts[self.dest] = value  # type: ignore
         state.order.append(self.obj)
+        state.occurrences.append((self.obj, self.dest, value))
 
 
 class _ParsingState:
@@ -219,6 +227,13 @@ class _ParsingState:
         self.largs: list[str] = []
         self.rargs = rargs
         self.order: list[CoreParameter] = []
+        #: Every slot write as a ``(parameter, dest, value)`` triple, in
+        #: order of appearance on the command line.
+        self.occurrences: list[tuple[CoreParameter, str | None, t.Any]] = []
+        #: The slots written by options, as opposed to arguments. Option
+        #: writes are private to the writing parameter; argument writes stay
+        #: visible to every parameter like before.
+        self.option_dests: set[str | None] = set()
 
 
 class _OptionParser:
@@ -304,6 +319,18 @@ class _OptionParser:
         appear on the command line.  If arguments appear multiple times they
         will be memorized multiple times as well.
         """
+        state = self._parse(args)
+        return state.opts, state.largs, state.order
+
+    def _parse(self, args: list[str]) -> _ParsingState:
+        """Parses the arguments and returns the full parsing state.
+
+        Unlike :meth:`parse_args`, this also exposes the per-parameter
+        :attr:`_ParsingState.occurrences`, which Click uses to distribute
+        parsed values only to the parameters that wrote them.
+
+        :meta private:
+        """
         state = _ParsingState(args)
         try:
             self._process_args_for_options(state)
@@ -311,7 +338,7 @@ class _OptionParser:
         except UsageError:
             if self.ctx is None or not self.ctx.resilient_parsing:
                 raise
-        return state.opts, state.largs, state.order
+        return state
 
     def _process_args_for_args(self, state: _ParsingState) -> None:
         pargs, args = _unpack_args(

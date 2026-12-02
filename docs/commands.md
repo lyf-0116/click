@@ -353,9 +353,12 @@ And in action:
 
 ### Multi-value parameters
 
-When a `default_map` value is a string for a parameter with `nargs > 1` or a
-{class}`Tuple` type, the string is split automatically, the same way an
-environment variable would be. By default, values are split on whitespace. See
+When a `default_map` value is a string for a parameter that produces multiple
+values (`multiple=True`, `nargs > 1`, or a {class}`Tuple` type), the string is
+split automatically with the parameter type's `split_envvar_value` method, the
+same way an environment variable would be. For `multiple=True` together with
+`nargs > 1`, the chunks are grouped into batches of `nargs` values. By default,
+values are split on whitespace. See
 [Multiple Options from Environment
 Values](options.md#multiple-options-from-environment-values) for details on
 splitting behavior.
@@ -364,18 +367,20 @@ splitting behavior.
 default_map = {
     "draw": {
         "point": "3 4",  # split into ("3", "4") for nargs=2
+        "labels": "a b",  # split into ("a", "b") for multiple=True
         "color": "red",  # passed as-is for nargs=1
     }
 }
 ```
 
-You can also pass an already-structured tuple or list, which will be used as-is
-without splitting:
+You can also pass an already-structured tuple or list, such as values loaded
+from YAML, which will be used as-is without splitting:
 
 ```python
 default_map = {
     "draw": {
         "point": (3, 4),  # used directly
+        "labels": ["a", "b"],  # used directly for multiple=True
     }
 }
 ```

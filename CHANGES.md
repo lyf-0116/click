@@ -28,6 +28,12 @@ Unreleased
   keyword arguments like `color`. {issue}`2110` {pr}`3896`
 - Help pages no longer break a line within a hyphenated word, like an option
   name, or within a long word. {issue}`3362` {pr}`3902`
+- String values in `Context.default_map` now follow the same multi-value
+  normalization as environment variables for `multiple=True` options. A string
+  is split with the parameter type's `envvar_list_splitter`, and
+  `multiple=True` with `nargs > 1` batches the chunks like the environment
+  variable path. Lists and tuples from configuration files pass through
+  unchanged and are not split again.
 
 ## Version 8.5.1
 

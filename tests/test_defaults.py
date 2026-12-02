@@ -461,6 +461,14 @@ class _Marker:
     pass
 
 
+class _CommaSeparatedType(click.ParamType):
+    name = "comma-separated"
+    envvar_list_splitter = ","
+
+    def convert(self, value, param, ctx):
+        return value
+
+
 @pytest.mark.parametrize(
     ("default_map", "args", "expected"),
     [
@@ -529,6 +537,109 @@ def test_default_map_nargs(runner, default_map, option_kwargs, cli_args, expecte
     result = runner.invoke(cli, cli_args, default_map=default_map)
     assert result.exit_code == 0
     assert result.output.strip() == repr(expected)
+
+
+@pytest.mark.parametrize(
+    ("default_map", "option_kwargs", "expected"),
+    [
+        pytest.param(
+            {"value": "one two three"},
+            {"multiple": True},
+            ("one", "two", "three"),
+            id="multiple-string-uses-whitespace-splitter",
+        ),
+        pytest.param(
+            {"value": "a,b"},
+            {"multiple": True, "type": _CommaSeparatedType()},
+            ("a", "b"),
+            id="type-splitter-owns-comma",
+        ),
+        pytest.param(
+            {"value": "a,b"},
+            {"multiple": True},
+            ("a,b",),
+            id="default-splitter-keeps-comma",
+        ),
+        pytest.param(
+            {"value": ["a", "b"]},
+            {"multiple": True},
+            ("a", "b"),
+            id="yaml-list-passes-through",
+        ),
+        pytest.param(
+            {"value": ("a", "b")},
+            {"multiple": True},
+            ("a", "b"),
+            id="tuple-passes-through",
+        ),
+        pytest.param(
+            {"value": ["a,b"]},
+            {"multiple": True, "type": _CommaSeparatedType()},
+            ("a,b",),
+            id="already-split-list-is-not-split-again",
+        ),
+        pytest.param(
+            {"value": f"/tmp/one two{os.path.pathsep}/tmp/three four"},
+            {"multiple": True, "type": click.Path()},
+            ("/tmp/one two", "/tmp/three four"),
+            id="path-splitter-preserves-spaces",
+        ),
+        pytest.param(
+            {"value": "1 2 3 4"},
+            {"multiple": True, "nargs": 2, "type": int},
+            ((1, 2), (3, 4)),
+            id="multiple-nargs-batches-string",
+        ),
+        pytest.param(
+            {"value": [[1, 2], [3, 4]]},
+            {"multiple": True, "nargs": 2, "type": int},
+            ((1, 2), (3, 4)),
+            id="structured-batches-pass-through",
+        ),
+        pytest.param(
+            {"value": "3 4"},
+            {"nargs": 2, "type": int},
+            (3, 4),
+            id="nargs-string-splits",
+        ),
+    ],
+)
+def test_default_map_multi_value_sources(runner, default_map, option_kwargs, expected):
+    """Flat config strings use the same multi-value rules as env vars."""
+
+    @click.command()
+    @click.option("--value", **option_kwargs)
+    def cli(value):
+        click.echo(repr(value))
+
+    result = runner.invoke(cli, [], default_map=default_map)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == repr(expected)
+
+
+@pytest.mark.parametrize("default_value", ["", ("",), [""]])
+def test_default_map_empty_item_satisfies_required_multiple(runner, default_value):
+    """An explicit empty item is a value; only an empty sequence is missing."""
+
+    @click.command()
+    @click.option("--value", multiple=True, required=True, type=click.Path())
+    def cli(value):
+        click.echo(repr(value))
+
+    result = runner.invoke(cli, [], default_map={"value": default_value})
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "('',)"
+
+
+def test_default_map_variadic_argument_string(runner):
+    @click.command()
+    @click.argument("names", nargs=-1)
+    def cli(names):
+        click.echo(repr(names))
+
+    result = runner.invoke(cli, [], default_map={"names": "a b c"})
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "('a', 'b', 'c')"
 
 
 def test_unset_in_default_map(runner):

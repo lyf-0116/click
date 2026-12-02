@@ -2700,10 +2700,11 @@ class Parameter(ABC):
                 value = default_map_value
                 source = ParameterSource.DEFAULT_MAP
 
-                # A string from default_map must be split for multi-value
-                # parameters, matching value_from_envvar behavior.
-                if isinstance(value, str) and self.nargs != 1:
-                    value = self.type.split_envvar_value(value)
+                # Configuration maps can contain the same flat string as an
+                # environment variable. Structured values such as YAML lists
+                # are already in the shape expected by type casting.
+                if isinstance(value, str):
+                    value = self._split_multi_source_value(value)
 
         if value is UNSET:
             default_value = self.get_default(ctx)
@@ -2768,6 +2769,24 @@ class Parameter(ABC):
             return tuple(convert(x) for x in check_iter(value))
 
         return convert(value)
+
+    def _split_multi_source_value(self, value: str) -> t.Any:
+        """Split a flat string from an environment variable or default map.
+
+        The parameter's type owns the separator through
+        :attr:`types.ParamType.envvar_list_splitter`. A repeated option with
+        ``nargs > 1`` receives the same batches as the environment variable
+        path. Strings for single-value parameters are returned unchanged.
+        """
+        if not (self.multiple or self.nargs != 1):
+            return value
+
+        multi_value: t.Any = self.type.split_envvar_value(value)
+
+        if self.multiple and self.nargs != 1:
+            multi_value = batch(multi_value, self.nargs)
+
+        return multi_value
 
     def value_is_missing(self, value: t.Any) -> bool:
         """A value is considered missing if:
@@ -3789,16 +3808,8 @@ class Option(Parameter):
                 return None
             return self.flag_value if parsed else False
 
-        # Split the envvar value if it is allowed to be repeated.
-        value_depth = (self.nargs != 1) + bool(self.multiple)
-        if value_depth > 0:
-            multi_rv = self.type.split_envvar_value(rv)
-            if self.multiple and self.nargs != 1:
-                multi_rv = batch(multi_rv, self.nargs)  # type: ignore[assignment]
-
-            return multi_rv
-
-        return rv
+        # Use the same separator and batching rules as default_map values.
+        return self._split_multi_source_value(rv)
 
     def consume_value(
         self, ctx: Context, opts: cabc.Mapping[str, Parameter]

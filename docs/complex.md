@@ -354,6 +354,55 @@ name is `cli`.
    `cli` with {kbd}`Tab` will need to resolve the subcommands of `cli`. This process
    will trigger the lazy loads.
 
+### Metadata-backed plugin commands
+
+The `LazyGroup` above still calls {meth}`Group.get_command` while rendering parent
+help and completion, so every configured import path is loaded to read its short
+help. For CLIs with hundreds of separately packaged plugins, Click also provides
+{class}`LazyCommand`, a metadata handle that can live directly in
+{attr}`Group.commands`. Its static `short_help` and visibility are available without
+importing the command module.
+
+A plugin directory can contain a `click-commands.json` manifest:
+
+```json
+{
+  "name": "cloud",
+  "import_path": "servercli.commands.cloud:cli",
+  "short_help": "Manage cloud resources",
+  "priority": 0
+}
+```
+
+Scan manifests and register the handles through the normal
+{meth}`Group.add_command` path:
+
+```python
+import click
+from click.lazy import scan_and_register_lazy_commands
+
+cli = click.Group("server")
+scan_and_register_lazy_commands(cli, "plugins")
+
+if __name__ == "__main__":
+    cli()
+```
+
+Parent help and completion use {meth}`Group.get_command_metadata` and do not call
+the loader. When the command is first resolved, {meth}`Group.get_command`
+materializes the real {class}`Command` once, caches it on the handle, and replaces
+the mapping entry. Repeated invocations and repeated lookups receive that same
+object. Command names still come from the keys of {attr}`Group.commands` and are
+sorted by {meth}`Group.list_commands`, so the help order and two-column layout are
+unchanged.
+
+Duplicate manifest names are resolved before registration using a stable rule:
+higher `priority` wins; equal priorities use the deterministic manifest source
+path and entry order. Direct calls to {meth}`Group.add_command` retain Click's
+normal last-registration-wins behavior. A missing optional dependency therefore
+does not prevent `--help`; invoking the affected command imports its module and
+reports the import failure at call time.
+
 ### Further Deferring Imports
 
 It is possible to make the process even lazier, but it is generally more difficult the

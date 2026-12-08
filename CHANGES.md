@@ -28,6 +28,12 @@ Unreleased
   keyword arguments like `color`. {issue}`2110` {pr}`3896`
 - Help pages no longer break a line within a hyphenated word, like an option
   name, or within a long word. {issue}`3362` {pr}`3902`
+- Add {class}`LazyCommand` and the `click.lazy` manifest scanner for large
+  plugin-based CLIs. Parent help and shell completion can show each command's
+  short help without importing its module; a command is materialized once on
+  first resolution and the same object is reused. Duplicate manifest names are
+  resolved with a deterministic priority and source order while registration
+  still uses {meth}`Group.add_command` and {attr}`Group.commands`.
 
 ## Version 8.5.1
 

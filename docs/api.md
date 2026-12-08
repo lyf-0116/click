@@ -171,6 +171,20 @@ classes and functions.
    :members:
 ```
 
+```{eval-rst}
+.. autoclass:: LazyCommand
+   :members:
+```
+
+### Lazy plugin manifests
+
+```{eval-rst}
+.. automodule:: click.lazy
+   :members: MANIFEST_FILENAME, LazyCommandManifest, discover_manifests,
+             resolve_duplicate_manifests, register_lazy_commands,
+             scan_and_register_lazy_commands
+```
+
 ## Parameters
 
 ```{eval-rst}

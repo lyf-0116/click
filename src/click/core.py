@@ -72,7 +72,10 @@ def _complete_visible_commands(
 
     for name in multi.list_commands(ctx):
         if name.startswith(incomplete):
-            command = multi.get_command(ctx, name)
+            command = multi.get_command_metadata(ctx, name)
+
+            if command is None:
+                command = multi.get_command(ctx, name)
 
             if command is not None and not command.hidden:
                 yield name, command
@@ -1676,6 +1679,107 @@ class Command:
         return self.main(*args, **kwargs)
 
 
+class LazyCommand(Command):
+    """A command listing entry that defers construction of the real command.
+
+    The static metadata used by parent help and shell completion is available
+    without calling ``loader`` or importing the command module. The concrete
+    :class:`Command` is created once on first resolution and cached by this
+    handle.
+
+    Register an instance with :meth:`Group.add_command`, exactly like a normal
+    command. :meth:`Group.get_command` materializes it and replaces the mapping
+    entry with the resolved command; help and completion use
+    :meth:`Group.get_command_metadata` and do not materialize it.
+    """
+
+    def __init__(
+        self,
+        name: str | None,
+        loader: t.Callable[[], Command],
+        *,
+        short_help: str | None = None,
+        help: str | None = None,
+        hidden: bool = False,
+        deprecated: bool | str = False,
+    ) -> None:
+        super().__init__(
+            name,
+            callback=None,
+            help=help,
+            short_help=short_help,
+            add_help_option=False,
+            hidden=hidden,
+            deprecated=deprecated,
+        )
+        self._lazy_loader = loader
+        self._lazy_command: Command | None = None
+
+    def materialize(self) -> Command:
+        """Load and return the concrete command, caching the result."""
+        if self._lazy_command is None:
+            command = self._lazy_loader()
+
+            if not isinstance(command, Command):
+                raise TypeError(
+                    "Lazy command loader must return a click.Command, got"
+                    f" {type(command).__name__!r}."
+                )
+
+            if isinstance(command, LazyCommand):
+                command = command.materialize()
+
+            self._lazy_command = command
+
+        return self._lazy_command
+
+    @classmethod
+    def from_import_path(
+        cls,
+        name: str | None,
+        import_path: str,
+        **kwargs: t.Any,
+    ) -> LazyCommand:
+        """Create a lazy handle for ``module:attribute`` or
+        ``module.attribute``.
+
+        The module is imported only when the command is first invoked.
+        """
+
+        def load_command() -> Command:
+            import importlib
+
+            module_name, separator, attribute_name = import_path.partition(":")
+
+            if not separator:
+                module_name, separator, attribute_name = import_path.rpartition(".")
+
+            if not module_name or not separator or not attribute_name:
+                raise ValueError(
+                    "Lazy command import path must be 'module:attribute' or"
+                    f" 'module.attribute', got {import_path!r}."
+                )
+
+            module = importlib.import_module(module_name)
+
+            try:
+                command = getattr(module, attribute_name)
+            except AttributeError as e:
+                raise ImportError(
+                    f"Module {module_name!r} has no command {attribute_name!r}."
+                ) from e
+
+            if not isinstance(command, Command):
+                raise TypeError(
+                    f"{import_path!r} resolved to {type(command).__name__!r}, not"
+                    " a click.Command."
+                )
+
+            return command
+
+        return cls(name, load_command, **kwargs)
+
+
 class _FakeSubclassCheck(type):
     def __subclasscheck__(cls, subclass: type) -> bool:
         return issubclass(subclass, cls.__bases__[0])
@@ -1979,11 +2083,27 @@ class Group(Command):
 
         return decorator
 
+    def get_command_metadata(self, ctx: Context, cmd_name: str) -> Command | None:
+        """Return the command object that supplies listing metadata.
+
+        This accessor is used by help and shell completion. A
+        :class:`LazyCommand` registered in :attr:`commands` is returned without
+        calling its loader, so short help and visibility remain available even
+        when its optional dependency is not installed.
+        """
+        return self.commands.get(cmd_name)
+
     def get_command(self, ctx: Context, cmd_name: str) -> Command | None:
         """Given a context and a command name, this returns a :class:`Command`
         object if it exists or returns ``None``.
         """
-        return self.commands.get(cmd_name)
+        command = self.commands.get(cmd_name)
+
+        if isinstance(command, LazyCommand):
+            command = command.materialize()
+            self.commands[cmd_name] = command
+
+        return command
 
     def list_commands(self, ctx: Context) -> list[str]:
         """Returns a list of subcommand names in the order they should appear."""
@@ -2004,7 +2124,11 @@ class Group(Command):
         """
         commands = []
         for subcommand in self.list_commands(ctx):
-            cmd = self.get_command(ctx, subcommand)
+            cmd = self.get_command_metadata(ctx, subcommand)
+
+            if cmd is None:
+                cmd = self.get_command(ctx, subcommand)
+
             # What is this, the tool lied about a command.  Ignore it
             if cmd is None:
                 continue
@@ -2131,7 +2255,9 @@ class Group(Command):
         if cmd is None and not ctx.resilient_parsing:
             if _split_opt(cmd_name)[0]:
                 self.parse_args(ctx, args)
-            raise NoSuchCommand(cmd_name, possibilities=self.commands, ctx=ctx)
+            raise NoSuchCommand(
+                cmd_name, possibilities=self.list_commands(ctx), ctx=ctx
+            )
         return cmd_name if cmd else None, cmd, args[1:]
 
     def shell_complete(self, ctx: Context, incomplete: str) -> list[CompletionItem]:
@@ -2206,6 +2332,20 @@ class CommandCollection(Group):
                 if self.chain:
                     _check_nested_chain(self, cmd_name, rv)
 
+                return rv
+
+        return None
+
+    def get_command_metadata(self, ctx: Context, cmd_name: str) -> Command | None:
+        rv = super().get_command_metadata(ctx, cmd_name)
+
+        if rv is not None:
+            return rv
+
+        for source in self.sources:
+            rv = source.get_command_metadata(ctx, cmd_name)
+
+            if rv is not None:
                 return rv
 
         return None
